@@ -122,6 +122,23 @@ def essai_regles(donnees):
     verifier('risque total plafonné à 6 %', abs(s['totaux']['risque_ouvert'] - 0.06) < 1e-6 and s['ordre']['verdict'] == 'REFUS'
              and s['ordre']['quantite_limitee_par'] == 'risque total', s['ordre'])
 
+    # changement de charte : une position garde les règles de sortie de la version qui l'a ouverte
+    v1 = temoin.compact(p)  # le texte que le témoin garde pour chaque version ('Témoin'!D21:D32)
+    haut = float(donnees['META']['high'].iloc[-4:].max())
+    ouverte = dict(symbole='META', quantite=10, prix_entree=round(haut * 0.8, 2), stop_initial=round(haut * 0.78, 2), entree_le=entree_le, famille='tendance', version='1')
+    v2 = dict(reglages='version=2 ; achats=actions ; ventes=aucune ; suiveur_atr=3 ; objectif_atr=0', cours=dict(META=haut), stops=dict(META=round(haut * 0.8, 2)))
+    s = ordre(positions=[dict(ouverte, reglages=v1)], ordre=dict(symbole='MSFT', cours=float(donnees['MSFT']['close'].iloc[-1])), **v2)
+    verifier('position de la charte v1 : pas de stop suiveur sous la v2', s['suivi'][0]['actions'] == ['Rien à faire'] and s['suivi'][0]['charte'] == '1'
+             and 'règles de la charte v1' in s['texte'] and not s['donnees_a_verifier'], s['suivi'][0])
+    s = ordre(positions=[dict(ouverte, reglages=v1)], regles_communes=True, ordre=dict(symbole='MSFT', cours=float(donnees['MSFT']['close'].iloc[-1])), **v2)
+    verifier('règles communes : la v2 s\'applique à toutes les positions', 'stop suiveur' in s['suivi'][0]['actions'][0] and s['suivi'][0]['charte'] == '2', s['suivi'][0])
+    s = ordre(positions=[ouverte], ordre=dict(symbole='MSFT', cours=float(donnees['MSFT']['close'].iloc[-1])), **v2)
+    verifier('réglages d\'une ancienne version introuvables : signalé', any('introuvables' in x for x in s['donnees_a_verifier']), s['donnees_a_verifier'])
+    s = ordre(positions=[dict(ouverte, version='2')], ordre=dict(symbole='MSFT', cours=float(donnees['MSFT']['close'].iloc[-1])), **v2)
+    verifier('position ouverte sous la v2 : stop suiveur', 'stop suiveur' in s['suivi'][0]['actions'][0], s['suivi'][0])
+    q = regles.reglages(v1)[1]
+    verifier('réglages gardés par le témoin relus à l\'identique', all(q[k] == p[k] for k in q if k in p), {k: (q[k], p.get(k)) for k in q if q[k] != p.get(k)})
+
 
 def essai_temoin(donnees):
     c = {s: float(donnees[s]['close'].iloc[-1]) for s in ('META', 'MSFT')}

@@ -7,12 +7,15 @@ entree.json (nombres JSON avec un point décimal) :
   compte     {"valeur": equity, "veille": last_equity, "plus_haut": plus haut des clôtures (facultatif)}
   spy        dernier cours de SPY
   positions  contenu de la cellule 'À traiter'!B25, tel quel : [{"symbole", "quantite" (négative à découvert), "prix_entree", "stop_initial",
-               "entree_le" (AAAA-MM-JJ, New York), "famille"}] ; "theme" facultatif
+               "entree_le" (AAAA-MM-JJ, New York), "famille", "version" et, pour une version antérieure à la charte en vigueur,
+               "reglages" (texte des réglages de cette version)}] ; "theme" facultatif
   cours      {"META": dernier cours, …} pour chaque position
   stops      {"META": stop actif chez Alpaca, …} ; une position sans stop est signalée
   extremes   facultatif : {"META": plus haut du jour (plus bas pour une vente à découvert), …}
   ordre      facultatif : {"symbole", "sens" ("achat" ou "vente"), "cours", "prix_limite" (facultatif), "conviction" ("moyenne" ou "forte"),
                "famille" (facultatif), "theme" (facultatif), "seances_avant_resultats" (facultatif, nombre de séances)}
+  regles_communes  facultatif : true pour appliquer la charte en vigueur à toutes les positions, si elle le prévoit (par défaut, chaque position
+               garde les règles de sortie de la version qui l'a ouverte, comme au laboratoire et dans le portefeuille témoin)
   limites    facultatif : limites de la charte qui ne sont pas dans Réglages, si une nouvelle version les change (voir LIMITES)
 
 sortie.json : {"suivi": [une ligne par position : action à faire, stop dû, gain en R et en ATR, séances], "totaux": {...},
@@ -61,6 +64,16 @@ def reglages(x):
     return version, p
 
 
+def regles_de(pos, version, p):
+    """Règles de sortie d'une position : celles de la version de la charte qui l'a ouverte ; renvoie (paramètres, version, remarque)."""
+    v = str(pos.get('version') or version).strip()
+    if v == str(version).strip():
+        return p, v, ''
+    if not pos.get('reglages'):
+        return p, str(version), f"{pos['symbole']} : réglages de la charte v{v} introuvables, ceux de la v{version} sont appliqués"
+    return reglages(pos['reglages'])[1], v, ''
+
+
 def serie(symbole, jusqua=None):
     df = charger(symbole, debut=(pd.Timestamp.today() - pd.Timedelta(days=430)).strftime('%Y-%m-%d'))
     return df[df.index <= pd.Timestamp(jusqua)] if jusqua else df
@@ -94,7 +107,8 @@ def suivre(pos, ind, p, seance_en_cours):
     actions, du, raison = [], stop, ''
     mieux = (lambda a, b: b is None or (a > b + 0.005 if sens > 0 else a < b - 0.005))
     if stop is None:
-        actions.append('STOP MANQUANT : à placer tout de suite')
+        actions.append("STOP MANQUANT : vérifier d'abord avec get_orders (status all, nested true, depuis la date d'entrée ; un stop « held » "
+                       "n'apparaît pas avec status open), puis le placer tout de suite")
         du, raison = stop0, 'stop initial'
     if not repli and (extreme - entree) * sens >= p['be_atr'] * atr0 and mieux(entree, du):
         du, raison = entree, f"gain de {fr(p['be_atr'], 1)} ATR atteint : stop au prix d'entrée"
@@ -219,10 +233,11 @@ def main(f_entree, f_sortie, jusqua=None):
             raise ValueError(f"{q['symbole']} : dernier cours manquant (« cours »)")
     ref = indicateurs(serie(REFERENCE, jusqua), p)
     symboles = {q['symbole'] for q in positions} | ({o['symbole']} if o else set())
-    tables, absents = {}, []
+    series, tables, absents = {}, {}, []
     for s in sorted(symboles):
         try:
-            tables[s] = indicateurs(serie(s, jusqua), p)
+            series[s] = serie(s, jusqua)
+            tables[s] = indicateurs(series[s], p)
             if tables[s].index[-1] != ref.index[-1]:
                 absents.append(f'{s} : dernière séance {tables[s].index[-1].date()}')
         except Exception as x:  # noqa: BLE001
@@ -231,7 +246,12 @@ def main(f_entree, f_sortie, jusqua=None):
         raise RuntimeError('cours indisponibles : ' + ' ; '.join(absents))
     ny = pd.Timestamp(e['heure_new_york']) if e.get('heure_new_york') else pd.Timestamp.now(tz='America/New_York').tz_localize(None)
     en_cours = bool(e.get('seance_ouverte', ny.weekday() < 5 and ref.index[-1] < ny.normalize() and (9, 30) <= (ny.hour, ny.minute) < (16, 15)))
-    suivi = [suivre(q, tables[q['symbole']], p, en_cours) for q in positions]
+    suivi = []
+    for q in positions:
+        pp, v, remarque = (p, str(version), '') if e.get('regles_communes') else regles_de(q, version, p)
+        if remarque:
+            absents.append(remarque)
+        suivi.append(dict(suivre(q, tables[q['symbole']] if pp is p else indicateurs(series[q['symbole']], pp), pp, en_cours), charte=v))
     valeur = float(e['compte']['valeur'])
     totaux = dict(lignes=len(positions), risque_ouvert=round(sum(l['risque_usd'] for l in suivi) / valeur, 5),
                   brut=round(sum(abs(float(q['quantite']) * float(q['cours'])) for q in positions) / valeur, 4),
@@ -240,7 +260,8 @@ def main(f_entree, f_sortie, jusqua=None):
     lignes = [f"Charte v{version}, clôtures du {ref.index[-1].date()}, régime {totaux['regime']} au cours de SPY {fr(spy)} $ ; risque ouvert "
               f"{pc(totaux['risque_ouvert'])}, brut {pc(totaux['brut'], 1)}, net {pc(totaux['net'], 1)}"]
     for l in suivi:
-        lignes.append(f"{l['symbole']} ({l['sens']}) : {fr(l['cours'])} $, {fr(l['gain_R'])} R, séance {l['seances']}/{l['seances_max']}, stop "
+        ancienne = '' if l['charte'] == str(version) else f", règles de la charte v{l['charte']}"
+        lignes.append(f"{l['symbole']} ({l['sens']}{ancienne}) : {fr(l['cours'])} $, {fr(l['gain_R'])} R, séance {l['seances']}/{l['seances_max']}, stop "
                       f"{fr(l['stop_actuel']) if l['stop_actuel'] is not None else 'ABSENT'} : " + ' ; '.join(l['actions']))
     if o:
         c = controler(o, positions, tables, ref, p, lim, e['compte'], spy, suivi)
