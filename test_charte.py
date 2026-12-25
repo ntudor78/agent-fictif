@@ -30,19 +30,41 @@ def preparer(donnees, p):
     return tables, reg, ref.index
 
 
-def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
+COLONNES = dict(O='open', H='high', L='low', C='close', A='atr', S='sig', SC='score', SR='sig_r', SCR='score_r', MS='ma_s')
+
+
+def panneaux(tables, reg, dates, debut, fin):
+    """Matrices séances × valeurs lues par la simulation (cours, ATR, signaux et scores), avec le régime de chaque séance."""
     syms = sorted(tables)
     idx = dates[(dates >= pd.Timestamp(debut)) & (dates <= pd.Timestamp(fin))]
-    def panneau(champ):
-        return pd.concat({s: tables[s][champ] for s in syms}, axis=1).reindex(idx).values.astype(float)
-    O, H, L, C, A, S, SC = (panneau(k) for k in ['open', 'high', 'low', 'close', 'atr', 'sig', 'score'])
-    SR, SCR, MS = (panneau(k) for k in ['sig_r', 'score_r', 'ma_s'])
-    RG = reg.reindex(idx).values
-    est_etf = np.array([classe(s) == 'etf' for s in syms])
-    g = p['glissement']
+    M = {k: pd.concat({s: tables[s][c] for s in syms}, axis=1).reindex(idx).values.astype(float) for k, c in COLONNES.items()}
+    M.update(RG=reg.reindex(idx).values, syms=syms, idx=idx, est_etf=np.array([classe(s) == 'etf' for s in syms]))
+    return M
+
+
+def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
+    return simuler_panneaux([(0, panneaux(tables, reg, dates, debut, fin), p)], capital)
+
+
+def simuler_panneaux(versions, capital=100_000.0, hasard=None, etat=None):
+    """Simulation séance par séance.
+
+    versions : [(rang de la première séance, matrices, paramètres)], dans l'ordre ; une position garde les règles de la version
+               qui l'a ouverte, les plafonds sont ceux de la version en vigueur le jour de l'entrée.
+    hasard   : générateur numpy ; les signaux du jour sont alors pris au hasard au lieu d'être classés par score.
+    etat     : dictionnaire qui reçoit les positions encore ouvertes et les liquidités à la dernière séance.
+    """
+    M = versions[0][1]
+    syms, idx, est_etf = M['syms'], M['idx'], M['est_etf']
+    O, H, L, C = (M[k] for k in ('O', 'H', 'L', 'C'))
+    rang = np.zeros(len(idx) + 1, dtype=int)
+    for v, (t0, _, _) in enumerate(versions):
+        rang[t0:] = v
     cash, equite = capital, capital
     positions, attente, trades, courbe, brut_jour = {}, [], [], [], []
     for t in range(len(idx)):
+        p = versions[rang[t]][2]
+        g = p['glissement']
         # 1. entrées à l'ouverture (signaux de la veille)
         for (j, sens, atr_s, rg, fam) in attente:
             o = O[t, j]
@@ -62,7 +84,7 @@ def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
             sans_objectif = fam == 'repli' or p['objectif_atr'] <= 0
             objectif = sens * math.inf if sans_objectif else fill + sens * p['objectif_atr'] * atr_s
             positions[j] = dict(sens=sens, qte=qte, entree=fill, stop=fill - sens * dist, objectif=objectif, r=dist, atr=atr_s, jour=t,
-                                seances=0, be=False, suivi=False, extreme=fill, mae=0.0, mfe=0.0, cout=0.0, ref=fill, regime=rg, famille=fam)
+                                seances=0, be=False, suivi=False, extreme=fill, mae=0.0, mfe=0.0, cout=0.0, ref=fill, regime=rg, famille=fam, v=rang[t])
             cash -= sens * qte * fill
         attente = []
         # 2. suivi des positions pendant la séance
@@ -71,6 +93,8 @@ def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
             if not np.isfinite(c):
                 continue
             s_, sortie, raison = pos['sens'], None, None
+            _, Mp, q = versions[pos['v']]
+            ms, atr_j = Mp['MS'][t, j], Mp['A'][t, j]
             if pos['jour'] < t and np.isfinite(o):
                 if (s_ > 0 and o <= pos['stop']) or (s_ < 0 and o >= pos['stop']):
                     sortie, raison = o, "stop (écart d'ouverture)"
@@ -86,9 +110,9 @@ def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
             if sortie is None:
                 pos['seances'] += 1
                 repli = pos['famille'] == 'repli'
-                if repli and np.isfinite(MS[t, j]) and ((s_ > 0 and c > MS[t, j]) or (s_ < 0 and c < MS[t, j])):
+                if repli and np.isfinite(ms) and ((s_ > 0 and c > ms) or (s_ < 0 and c < ms)):
                     sortie, raison = c, 'retour à la moyenne'
-                elif pos['seances'] >= (p['repli_duree_max'] if repli else p['duree_max']):
+                elif pos['seances'] >= (q['repli_duree_max'] if repli else q['duree_max']):
                     sortie, raison = c, 'durée'
             if sortie is not None:
                 fill = sortie * (1 - g) if s_ > 0 else sortie * (1 + g)
@@ -104,12 +128,12 @@ def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
             pos['ref'] = c
             if pos['famille'] != 'tendance':
                 continue
-            if not pos['be'] and ((s_ > 0 and h >= pos['entree'] + p['be_atr'] * pos['atr']) or (s_ < 0 and l <= pos['entree'] - p['be_atr'] * pos['atr'])):
+            if not pos['be'] and ((s_ > 0 and h >= pos['entree'] + q['be_atr'] * pos['atr']) or (s_ < 0 and l <= pos['entree'] - q['be_atr'] * pos['atr'])):
                 pos['stop'] = max(pos['stop'], pos['entree']) if s_ > 0 else min(pos['stop'], pos['entree'])
                 pos['be'] = True
-            if p['suiveur_atr'] > 0 and np.isfinite(A[t, j]):
+            if q['suiveur_atr'] > 0 and np.isfinite(atr_j):
                 pos['extreme'] = max(pos['extreme'], h) if s_ > 0 else min(pos['extreme'], l)
-                suiveur = pos['extreme'] - s_ * p['suiveur_atr'] * A[t, j]
+                suiveur = pos['extreme'] - s_ * q['suiveur_atr'] * atr_j
                 if (s_ > 0 and suiveur > pos['stop']) or (s_ < 0 and suiveur < pos['stop']):
                     pos['stop'], pos['suivi'] = suiveur, True
         # 3. coûts de la nuit et valeur du compte
@@ -125,14 +149,21 @@ def simuler(tables, reg, dates, p, debut, fin, capital=100_000.0):
         equite = cash + longues - courtes
         courbe.append(equite)
         brut_jour.append((longues + courtes) / equite if equite > 0 else np.nan)
-        # 4. signaux de la clôture pour le lendemain
-        if t < len(idx) - 1 and len(positions) < p['lignes_max']:
-            cand = [(SC[t, j], j, int(S[t, j]), 'tendance') for j in np.nonzero(S[t] != 0)[0] if j not in positions and np.isfinite(SC[t, j])]
+        # 4. signaux de la clôture pour le lendemain, avec la version en vigueur ce jour-là
+        _, Mv, p = versions[rang[t + 1]]
+        if (t < len(idx) - 1 or etat is not None) and len(positions) < p['lignes_max']:
+            S, SC, SR, SCR = Mv['S'][t], Mv['SC'][t], Mv['SR'][t], Mv['SCR'][t]
+            cand = [(SC[j], j, int(S[j]), 'tendance') for j in np.nonzero(S != 0)[0] if j not in positions and np.isfinite(SC[j])]
             deja = {j for _, j, _, _ in cand}
-            cand += [(SCR[t, j], j, int(SR[t, j]), 'repli') for j in np.nonzero(SR[t] != 0)[0]
-                     if j not in positions and j not in deja and np.isfinite(SCR[t, j])]
+            cand += [(SCR[j], j, int(SR[j]), 'repli') for j in np.nonzero(SR != 0)[0]
+                     if j not in positions and j not in deja and np.isfinite(SCR[j])]
             cand.sort(reverse=True)
-            attente = [(j, sens, A[t, j], RG[t], fam) for _, j, sens, fam in cand[: p['lignes_max'] - len(positions)]]
+            if hasard is not None:
+                hasard.shuffle(cand)
+            attente = [(j, sens, Mv['A'][t, j], Mv['RG'][t], fam) for _, j, sens, fam in cand[: p['lignes_max'] - len(positions)]]
+    if etat is not None:
+        etat.update(liquidites=cash, valeur=equite, attente=[(syms[j], sens, fam) for j, sens, _, _, fam in attente],
+                    positions=[dict(pos, symbole=syms[j], entree_le=idx[pos['jour']].date()) for j, pos in positions.items()])
     return pd.DataFrame(trades), pd.Series(courbe, index=idx), pd.Series(brut_jour, index=idx)
 
 
