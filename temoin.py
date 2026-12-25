@@ -3,7 +3,9 @@
 Usage : python3 temoin.py reglages.json etat.json agent.json sortie.json [AAAA-MM-JJ : dernière séance à prendre, pour un essai]
   reglages.json : lignes de l'onglet Réglages (charte en vigueur)
   etat.json     : lignes de 'Témoin'!A20:D34, telles que lues dans le Sheet (versions de la charte ; dernière séance écrite) ; [] la première fois
-  agent.json    : texte de la cellule 'À traiter'!B26, tel quel (valeur du compte, positions closes et ouvertes de l'agent) ; {} s'il manque
+  agent.json    : texte de la cellule 'À traiter'!B26 (valeur du compte, positions closes et ouvertes de l'agent), auquel la tâche ajoute, d'après
+                  Alpaca, "liquidites" (cash) et "compte" : [{"symbole", "quantite" (négative à découvert), "valeur" (market_value)}] ; la valeur du
+                  compte est alors calculée à la même clôture que le témoin. {} si rien n'est disponible
 Écrit sortie.json : {"effacer": [plages], "ecritures": [{"plage", "valeurs"}], "resume": texte}, comme labo.py.
 
 Trois comptes de 100 000 $ suivent les mêmes règles depuis le 16/12/2026 :
@@ -88,6 +90,17 @@ def bilan_agent(agent, donnees):
     return n, len(ouvertes), (somme / n if n else np.nan), absents
 
 
+def valeur_agent(agent, donnees):
+    """Valeur du compte à la dernière clôture : liquidités + quantités × clôtures officielles ; à défaut, la dernière valeur notée."""
+    if agent.get('liquidites') in (None, ''):
+        return nombre_fr(agent.get('valeur'))
+    v = float(agent['liquidites'])
+    for x in agent.get('compte') or []:
+        s = x['symbole']
+        v += float(x['quantite']) * float(donnees[s]['close'].iloc[-1]) if s in donnees else float(x['valeur'])
+    return v
+
+
 def main(f_reg, f_etat, f_agent, f_sortie, jusqua=None):
     version, p = lire_reglages(json.load(open(f_reg, encoding='utf-8')))
     agent = json.load(open(f_agent, encoding='utf-8')) or {}
@@ -139,14 +152,14 @@ def main(f_reg, f_etat, f_agent, f_sortie, jusqua=None):
     def q(x, a):
         return float(np.quantile(x, a)) if len(x) else np.nan
 
-    v_ag = nombre_fr(agent.get('valeur'))
+    v_ag = valeur_agent(agent, donnees)
     tete = [
         ligne("Portefeuille témoin : la charte appliquée par un programme, sans jugement, face à l'agent"),
         ligne('Calculé le', maintenant, 'Séance', str(fin.date()), 'Charte', f"version {versions[-1]['version']}"),
         ligne('Lecture', "L'agent face au témoin : ce que son jugement ajoute ou retire. Le témoin face au hasard : ce que vaut le classement de la charte. "
                          "Avant une centaine de positions, un écart relève surtout de la chance."),
         ligne('Compte', 'Valeur (USD)', 'Performance', 'Positions prises', 'dont ouvertes', 'Résultat moyen par position (R)', 'Tirages au hasard battus (R)', 'Exposition brute'),
-        ligne('Agent', v_ag if v_ag else '', round(v_ag / CAPITAL - 1, 6) if v_ag else '', n_ag, n_ouv, round(r_ag, 3) if n_ag else '', rang(r_ag)),
+        ligne('Agent', d2(v_ag) if v_ag else '', round(v_ag / CAPITAL - 1, 6) if v_ag else '', n_ag, n_ouv, round(r_ag, 3) if n_ag else '', rang(r_ag)),
         ligne('Témoin (programme)', d2(cb.iloc[-1]), round(cb.iloc[-1] / CAPITAL - 1, 6), len(closes + ouvertes), len(ouvertes),
               round(moyen, 3) if closes + ouvertes else '', rang(moyen), round(float(br.iloc[-1]), 4)),
         ligne('Hasard : médiane', d2(np.median(T[:, -1])), round(float(np.median(T[:, -1])) / CAPITAL - 1, 6), '', '', round(q(r_hasard, 0.5), 3)),

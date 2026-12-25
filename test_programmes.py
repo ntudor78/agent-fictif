@@ -124,6 +124,11 @@ def essai_regles(donnees):
 
 
 def essai_temoin(donnees):
+    c = {s: float(donnees[s]['close'].iloc[-1]) for s in ('META', 'MSFT')}
+    v = temoin.valeur_agent(dict(valeur=1, liquidites=50000, compte=[dict(symbole='META', quantite=10, valeur=0), dict(symbole='MSFT', quantite=-5, valeur=0),
+                                                                    dict(symbole='BTCUSD', quantite=0.1, valeur=4900)]), donnees)
+    verifier('valeur de l\'agent à la clôture du témoin', abs(v - (50000 + 10 * c['META'] - 5 * c['MSFT'] + 4900)) < 1e-6, v)
+    verifier('valeur de l\'agent : repli sur la dernière valeur notée', temoin.valeur_agent(dict(valeur='100 060,85'), donnees) == 100060.85)
     temoin.charger_cours = lambda debut: (dict(donnees), {})
     agent = dict(valeur=100500, closes_n=1, closes_somme_R=-1.0,
                  positions=[dict(symbole='META', quantite=5, prix_entree=float(donnees['META']['close'].iloc[-1]) - 2, stop_initial=float(donnees['META']['close'].iloc[-1]) - 4)])
