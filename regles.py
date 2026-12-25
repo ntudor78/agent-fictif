@@ -266,7 +266,7 @@ def main(f_entree, f_sortie, jusqua=None):
     if o:
         c = controler(o, positions, tables, ref, p, lim, e['compte'], spy, suivi)
         sortie['ordre'] = c
-        lignes.append(f"ORDRE {c['sens']} {c['symbole']} : {c['verdict']}" + (' — ' + ' ; '.join(c['raisons']) if c['raisons'] else
+        lignes.append(f"ORDRE {c['sens']} {c['symbole']} : {c['verdict']}" + (' — conditions non remplies : ' + ' ; '.join(c['raisons']) if c['raisons'] else
                       f" — {c['quantite']} titres à {fr(c['prix_limite'])} $ au plus ({pc(c['taille'], 1)} du compte), stop {fr(c['stop'])} $, "
                       + (f"objectif {fr(c['objectif'])} $, " if c['objectif'] is not None else 'pas d\'objectif, ') + f"risque {fr(c['risque_usd'], 0)} $ ({pc(c['risque'])})"))
     if absents:
