@@ -55,6 +55,14 @@ def essai_moteur(donnees):
     etf = M['est_etf']
     verifier('le tirage au hasard garde le nombre, le sens et la classe des signaux', memes and (N['S'][:, etf].sum() == M['S'][:, etf].sum())
              and not np.array_equal(N['S'], M['S']))
+    hausses = robustesse.plus_fortes_hausses(donnees)
+    gains = {s: donnees[s]['close'].iloc[-1] / donnees[s]['close'].iloc[0] for s in ACTIONS if s != REFERENCE and s in donnees}
+    attendu = sorted(gains, key=gains.get, reverse=True)[:robustesse.RETRAIT]
+    verifier('robustesse : les plus fortes hausses sont des actions, dans l\'ordre', hausses == attendu and not set(hausses) & set(ETF), hausses)
+    s = dict(esperance=0.10, esperance_ref=0.05, proba=0.85)
+    verifier('robustesse : l\'avance tient sans les plus fortes hausses',
+             robustesse.tient_sans(dict(sans=s)) and not robustesse.tient_sans(dict(sans=dict(s, proba=0.79)))
+             and not robustesse.tient_sans(dict(sans=dict(s, esperance=0.04))) and not robustesse.tient_sans({}))
 
 
 def essai_regles(donnees):
